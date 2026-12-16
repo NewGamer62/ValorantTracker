@@ -1,0 +1,32 @@
+[package]
+name = "valotrack-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Tracker Valorant live 100% Rust natif (egui + Win32 overlay), ultra-leger, sans injection et lecture seule."
+license = "MIT"
+repository = "https://github.com/NewGamer62/ValorantTracker"
+
+[dependencies]
+base64 = "0.22"
+directories = "6"
+eframe = "0.31"
+egui = "0.31"
+egui_extras = { version = "0.31", features = ["image"] }
+global-hotkey = "0.7"
+image = { version = "0.25", default-features = false, features = ["png"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

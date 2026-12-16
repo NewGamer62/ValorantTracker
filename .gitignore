@@ -1,0 +1,31 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# IDE & Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Environment & Secrets
+.env
+*.env
+.env.local
+token*.json
+credentials*.json
+*.pem
+*.key
+
+# Local runtime cache & logs
+cache/
+logs/
+*.log
+lockfile

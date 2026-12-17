@@ -59,6 +59,25 @@ pub struct RecentStats {
     pub matches_analyzed: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PremadeGroup {
+    pub group_id: usize,
+    pub size: usize,
+    pub color_rgb: [u8; 3],
+}
+
+impl PremadeGroup {
+    pub fn label(&self) -> String {
+        match self.size {
+            2 => "DUO".to_string(),
+            3 => "TRIO".to_string(),
+            4 => "4-STACK".to_string(),
+            5 => "5-STACK".to_string(),
+            n => format!("{n}-STACK"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerRow {
     pub puuid: String,
@@ -72,6 +91,7 @@ pub struct PlayerRow {
     pub current_rank: RankInfo,
     pub peak_rank: Option<RankInfo>,
     pub recent_stats: RecentStats,
+    pub premade: Option<PremadeGroup>,
     pub is_self: bool,
 }
 

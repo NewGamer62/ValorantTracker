@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 const CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 const CATALOG_FILE: &str = "valorant_catalog.json";
@@ -20,6 +20,8 @@ pub struct TierAsset {
     pub tier: u32,
     pub name: String,
     pub color_rgb: [u8; 3],
+    #[serde(default)]
+    pub small_icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -40,6 +42,7 @@ impl AssetCatalog {
                     tier: *tier,
                     name: (*name).to_string(),
                     color_rgb: *color_rgb,
+                    small_icon_url: None,
                 },
             );
         }
@@ -90,54 +93,131 @@ impl AssetCatalog {
     }
 }
 
+/// Returns the local disk path for a cached competitive tier PNG badge.
+pub fn rank_icon_path(tier: u32) -> Option<PathBuf> {
+    ProjectDirs::from("com", "newgamer62", "valotrack-rs")
+        .map(|dirs| dirs.cache_dir().join("ranks").join(format!("tier_{tier}.png")))
+}
+
+/// Loads a cached rank PNG from disk and decodes it to RGBA8 bytes for `egui::ColorImage`.
+pub fn load_rank_icon_rgba(tier: u32) -> Option<([usize; 2], Vec<u8>)> {
+    let path = rank_icon_path(tier)?;
+    let bytes = fs::read(path).ok()?;
+    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?;
+    let rgba = img.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some((size, rgba.into_raw()))
+}
+
 /// Loads the catalog from local disk cache if fresh (< 7 days), otherwise fetches from `valorant-api.com`.
-/// Always returns a usable catalog (falls back to built-in tables when offline).
+/// Also downloads missing rank badge PNGs to disk once.
 pub async fn load_or_fetch_catalog() -> AssetCatalog {
     let cache_path = cache_file_path();
+
+    let mut catalog = None;
 
     if let Some(ref path) = cache_path {
         if is_fresh(path, CACHE_TTL) {
             if let Ok(raw) = fs::read_to_string(path) {
-                if let Ok(catalog) = serde_json::from_str::<AssetCatalog>(&raw) {
-                    if !catalog.agents.is_empty() && !catalog.tiers.is_empty() {
+                if let Ok(parsed) = serde_json::from_str::<AssetCatalog>(&raw) {
+                    let has_icon_urls = parsed.tiers.values().any(|t| t.small_icon_url.is_some());
+                    if !parsed.agents.is_empty() && !parsed.tiers.is_empty() && has_icon_urls {
                         info!("Catalogue valorant-api charge depuis le cache disque");
-                        return catalog;
+                        catalog = Some(parsed);
                     }
                 }
             }
         }
     }
 
-    match fetch_remote_catalog().await {
-        Ok(catalog) => {
-            if let Some(ref path) = cache_path {
-                if let Some(parent) = path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if let Ok(serialized) = serde_json::to_string_pretty(&catalog) {
-                    let _ = fs::write(path, serialized);
-                }
-            }
-            info!(
-                "Catalogue valorant-api telecharge ({} agents, {} rangs, {} maps)",
-                catalog.agents.len(),
-                catalog.tiers.len(),
-                catalog.maps.len()
-            );
-            catalog
-        }
-        Err(err) => {
-            warn!("Impossible de rafraichir valorant-api.com ({err}), utilisation du cache/fallback");
-            if let Some(ref path) = cache_path {
-                if let Ok(raw) = fs::read_to_string(path) {
-                    if let Ok(catalog) = serde_json::from_str::<AssetCatalog>(&raw) {
-                        return catalog;
+    let catalog = match catalog {
+        Some(c) => c,
+        None => match fetch_remote_catalog().await {
+            Ok(fetched) => {
+                if let Some(ref path) = cache_path {
+                    if let Some(parent) = path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if let Ok(serialized) = serde_json::to_string_pretty(&fetched) {
+                        let _ = fs::write(path, serialized);
                     }
                 }
+                info!(
+                    "Catalogue valorant-api telecharge ({} agents, {} rangs, {} maps)",
+                    fetched.agents.len(),
+                    fetched.tiers.len(),
+                    fetched.maps.len()
+                );
+                fetched
             }
-            AssetCatalog::with_fallbacks()
+            Err(err) => {
+                warn!("Impossible de rafraichir valorant-api.com ({err}), utilisation du cache/fallback");
+                cache_path
+                    .as_ref()
+                    .and_then(|p| fs::read_to_string(p).ok())
+                    .and_then(|raw| serde_json::from_str::<AssetCatalog>(&raw).ok())
+                    .unwrap_or_else(AssetCatalog::with_fallbacks)
+            }
+        },
+    };
+
+    ensure_rank_icons_cached(&catalog).await;
+    catalog
+}
+
+async fn ensure_rank_icons_cached(catalog: &AssetCatalog) {
+    let missing: Vec<(u32, String, PathBuf)> = catalog
+        .tiers
+        .values()
+        .filter_map(|t| {
+            let url = t.small_icon_url.as_ref()?;
+            let path = rank_icon_path(t.tier)?;
+            if path.exists() {
+                return None;
+            }
+            Some((t.tier, url.clone(), path))
+        })
+        .collect();
+
+    if missing.is_empty() {
+        return;
+    }
+
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+    else {
+        return;
+    };
+
+    if let Some((_, _, first_path)) = missing.first() {
+        if let Some(parent) = first_path.parent() {
+            let _ = fs::create_dir_all(parent);
         }
     }
+
+    let mut handles = Vec::with_capacity(missing.len());
+    for (tier, url, path) in missing {
+        let client = client.clone();
+        handles.push(tokio::spawn(async move {
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(bytes) = resp.bytes().await {
+                        if let Err(err) = fs::write(&path, &bytes) {
+                            debug!("Echec ecriture badge tier {tier}: {err}");
+                        }
+                    }
+                }
+                Ok(resp) => debug!("Badge tier {tier} HTTP {}", resp.status()),
+                Err(err) => debug!("Echec telechargement badge tier {tier}: {err}"),
+            }
+        }));
+    }
+
+    for handle in handles {
+        let _ = handle.await;
+    }
+    info!("Badges PNG de rangs synchronises dans le cache disque");
 }
 
 fn cache_file_path() -> Option<PathBuf> {
@@ -181,6 +261,8 @@ struct ApiTier {
     #[serde(rename = "tierName")]
     tier_name: String,
     color: Option<String>,
+    #[serde(rename = "smallIcon")]
+    small_icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +320,7 @@ async fn fetch_remote_catalog() -> Result<AssetCatalog, reqwest::Error> {
                     tier: tier.tier,
                     name: format_tier_name(&tier.tier_name),
                     color_rgb,
+                    small_icon_url: tier.small_icon.clone(),
                 },
             );
         }

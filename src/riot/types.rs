@@ -171,6 +171,8 @@ pub struct MatchPlayer {
     pub subject: String,
     #[serde(rename = "teamId", default)]
     pub team_id: String,
+    #[serde(rename = "partyId", default)]
+    pub party_id: String,
     #[serde(default)]
     pub stats: Option<MatchPlayerStats>,
 }

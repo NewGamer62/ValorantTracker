@@ -1,27 +1,37 @@
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, Ui};
 
 use crate::domain::models::{GamePhase, MatchSnapshot, PlayerRow, TeamSide, TrackerState};
+use crate::ui::icons::{render_peak_cell, render_premade_pill, render_rank_cell, RankIconCache};
 use crate::ui::overlay::{hs_text, kd_text, wr_text};
+use crate::ui::win32::HotkeyStatus;
 
 pub struct DashboardActions {
-    pub enter_overlay: bool,
+    pub enter_overlay_locked: bool,
+    pub enter_overlay_unlocked: bool,
+    pub reset_overlay_pos: bool,
     pub refresh_now: bool,
     pub new_history_count: Option<usize>,
     pub toggle_demo: bool,
+    pub opacity_changed: bool,
 }
 
 pub fn render_dashboard(
     ui: &mut Ui,
     state: &TrackerState,
+    icons: &mut RankIconCache,
+    hotkey_status: &HotkeyStatus,
     opacity: &mut f32,
     history_count: &mut usize,
     demo_mode: bool,
 ) -> DashboardActions {
     let mut actions = DashboardActions {
-        enter_overlay: false,
+        enter_overlay_locked: false,
+        enter_overlay_unlocked: false,
+        reset_overlay_pos: false,
         refresh_now: false,
         new_history_count: None,
         toggle_demo: false,
+        opacity_changed: false,
     };
 
     // Header
@@ -50,14 +60,17 @@ pub fn render_dashboard(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Activer Overlay (Alt+V)").clicked() {
-                        actions.enter_overlay = true;
+                    if ui.button("Overlay (Alt+V)").clicked() {
+                        actions.enter_overlay_locked = true;
+                    }
+                    if ui.button("Placer l'overlay").clicked() {
+                        actions.enter_overlay_unlocked = true;
                     }
                     if ui.button("Rafraichir").clicked() {
                         actions.refresh_now = true;
                     }
                     let demo_label = if demo_mode {
-                        "Quitter apercu demo"
+                        "Quitter demo"
                     } else {
                         "Apercu demo"
                     };
@@ -97,12 +110,17 @@ pub fn render_dashboard(
     ui.add_space(8.0);
 
     // Quick settings strip
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Opacite overlay :").size(12.0));
-        ui.add(egui::Slider::new(opacity, 0.45..=0.98).show_value(true));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Opacite :").size(12.0));
+        if ui
+            .add(egui::Slider::new(opacity, 0.45..=0.98).show_value(true))
+            .changed()
+        {
+            actions.opacity_changed = true;
+        }
 
         ui.separator();
-        ui.label(RichText::new("Matchs analyses :").size(12.0));
+        ui.label(RichText::new("Matchs :").size(12.0));
         for count in [5usize, 10usize] {
             if ui
                 .selectable_label(*history_count == count, format!("{count}"))
@@ -114,10 +132,23 @@ pub fn render_dashboard(
         }
 
         ui.separator();
+        if ui.small_button("Position haut-droite").clicked() {
+            actions.reset_overlay_pos = true;
+        }
+
+        ui.separator();
+        let hk_color = if hotkey_status.toggle_overlay_ok
+            && hotkey_status.show_dashboard_ok
+            && hotkey_status.toggle_lock_ok
+        {
+            Color32::from_rgb(82, 224, 148)
+        } else {
+            Color32::from_rgb(251, 191, 36)
+        };
         ui.label(
-            RichText::new("Raccourcis : Alt+V (Overlay on/off) | Alt+Shift+V (Dashboard)")
+            RichText::new("Alt+V: Overlay | Alt+L: Deplacer | Alt+Shift+V: Dashboard")
                 .size(11.5)
-                .color(Color32::from_rgb(148, 163, 184)),
+                .color(hk_color),
         );
     });
 
@@ -125,7 +156,7 @@ pub fn render_dashboard(
 
     // Match table
     ScrollArea::vertical().show(ui, |ui| match &state.snapshot {
-        Some(snap) => render_full_match(ui, snap),
+        Some(snap) => render_full_match(ui, snap, icons),
         None => {
             Frame::new()
                 .fill(Color32::from_rgb(18, 24, 31))
@@ -142,7 +173,7 @@ pub fn render_dashboard(
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(
-                                "Lance Valorant (mode Plein ecran fenetre pour l'overlay) : les joueurs apparaitront automatiquement en Agent Select puis en partie.",
+                                "Lance Valorant (Plein ecran fenetre pour l'overlay) : les joueurs, badges de rang et stacks premades apparaitront automatiquement.",
                             )
                             .size(12.0)
                             .color(Color32::from_rgb(148, 163, 184)),
@@ -172,7 +203,7 @@ fn phase_badge(ui: &mut Ui, phase: GamePhase) {
         });
 }
 
-fn render_full_match(ui: &mut Ui, snapshot: &MatchSnapshot) {
+fn render_full_match(ui: &mut Ui, snapshot: &MatchSnapshot, icons: &mut RankIconCache) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!("Map : {}", snapshot.map_name))
@@ -203,14 +234,26 @@ fn render_full_match(ui: &mut Ui, snapshot: &MatchSnapshot) {
         .filter(|p| p.team == TeamSide::Enemy)
         .collect();
 
-    render_dashboard_team(ui, "ALLIES", Color32::from_rgb(64, 196, 170), &allies);
+    render_dashboard_team(ui, "ALLIES", Color32::from_rgb(64, 196, 170), &allies, icons);
     if !enemies.is_empty() {
         ui.add_space(12.0);
-        render_dashboard_team(ui, "ENNEMIS", Color32::from_rgb(255, 92, 108), &enemies);
+        render_dashboard_team(
+            ui,
+            "ENNEMIS",
+            Color32::from_rgb(255, 92, 108),
+            &enemies,
+            icons,
+        );
     }
 }
 
-fn render_dashboard_team(ui: &mut Ui, title: &str, accent: Color32, players: &[&PlayerRow]) {
+fn render_dashboard_team(
+    ui: &mut Ui,
+    title: &str,
+    accent: Color32,
+    players: &[&PlayerRow],
+    icons: &mut RankIconCache,
+) {
     Frame::new()
         .fill(Color32::from_rgb(18, 24, 31))
         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(35, 45, 58)))
@@ -221,12 +264,14 @@ fn render_dashboard_team(ui: &mut Ui, title: &str, accent: Color32, players: &[&
             ui.add_space(6.0);
 
             egui::Grid::new(format!("dash_grid_{title}"))
-                .num_columns(8)
-                .spacing([14.0, 6.0])
+                .num_columns(9)
+                .spacing([12.0, 6.0])
                 .striped(true)
-                .min_col_width(60.0)
+                .min_col_width(50.0)
                 .show(ui, |ui| {
-                    for col in ["Agent", "Joueur", "Niv.", "Rang", "Peak", "K/D", "HS%", "WR"] {
+                    for col in [
+                        "Groupe", "Agent", "Joueur", "Niv.", "Rang", "Peak", "K/D", "HS%", "WR",
+                    ] {
                         ui.label(
                             RichText::new(col)
                                 .strong()
@@ -237,6 +282,8 @@ fn render_dashboard_team(ui: &mut Ui, title: &str, accent: Color32, players: &[&
                     ui.end_row();
 
                     for p in players {
+                        render_premade_pill(ui, p.premade.as_ref(), false);
+
                         ui.label(
                             RichText::new(&p.agent_name)
                                 .size(12.5)
@@ -266,29 +313,8 @@ fn render_dashboard_team(ui: &mut Ui, title: &str, accent: Color32, players: &[&
                                 .color(Color32::from_rgb(148, 163, 184)),
                         );
 
-                        let [r, g, b] = p.current_rank.color_rgb;
-                        let rank_str = if p.current_rank.tier > 0 {
-                            format!("{} ({} RR)", p.current_rank.name, p.current_rank.rr)
-                        } else {
-                            "Unranked".to_string()
-                        };
-                        ui.label(
-                            RichText::new(rank_str)
-                                .size(12.5)
-                                .strong()
-                                .color(Color32::from_rgb(r, g, b)),
-                        );
-
-                        if let Some(ref peak) = p.peak_rank {
-                            let [pr, pg, pb] = peak.color_rgb;
-                            ui.label(
-                                RichText::new(&peak.name)
-                                    .size(12.0)
-                                    .color(Color32::from_rgb(pr, pg, pb)),
-                            );
-                        } else {
-                            ui.label(RichText::new("-").size(12.0).color(Color32::GRAY));
-                        }
+                        render_rank_cell(ui, icons, &p.current_rank, true, false);
+                        render_peak_cell(ui, icons, p.peak_rank.as_ref(), false);
 
                         ui.label(kd_text(p.recent_stats.kd));
                         ui.label(hs_text(p.recent_stats.hs_percent));

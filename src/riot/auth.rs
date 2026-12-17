@@ -1,6 +1,7 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -102,4 +103,86 @@ pub async fn fetch_local_credentials(
         shard: log_info.shard.clone(),
         region: log_info.region.clone(),
     })
+}
+
+#[derive(Debug, Deserialize)]
+struct PresencesResponse {
+    #[serde(default)]
+    presences: Vec<PresenceEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PresenceEntry {
+    #[serde(default)]
+    puuid: String,
+    #[serde(default)]
+    product: String,
+    #[serde(default)]
+    private: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ValorantPrivatePresence {
+    #[serde(rename = "partyId", default)]
+    party_id: String,
+}
+
+/// Best-effort read of local Riot Client presences (`GET /chat/v4/presences`)
+/// to map visible `puuid -> partyId` for immediate premade detection.
+pub async fn fetch_local_party_map() -> HashMap<String, String> {
+    let Ok(lockfile_path) = default_lockfile_path() else {
+        return HashMap::new();
+    };
+    let Ok(lockfile) = read_lockfile(&lockfile_path) else {
+        return HashMap::new();
+    };
+    let Ok(local_client) = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(Duration::from_secs(3))
+        .build()
+    else {
+        return HashMap::new();
+    };
+
+    let url = format!(
+        "{}://127.0.0.1:{}/chat/v4/presences",
+        lockfile.protocol, lockfile.port
+    );
+    let basic_auth = STANDARD.encode(format!("riot:{}", lockfile.password));
+
+    let Ok(resp) = local_client
+        .get(&url)
+        .header("Authorization", format!("Basic {basic_auth}"))
+        .send()
+        .await
+    else {
+        return HashMap::new();
+    };
+
+    if !resp.status().is_success() {
+        return HashMap::new();
+    }
+
+    let Ok(data) = resp.json::<PresencesResponse>().await else {
+        return HashMap::new();
+    };
+
+    let mut map = HashMap::new();
+    for entry in data.presences {
+        if entry.product != "valorant" || entry.puuid.is_empty() {
+            continue;
+        }
+        let Some(encoded) = entry.private else {
+            continue;
+        };
+        if let Ok(decoded_bytes) = STANDARD.decode(encoded.trim()) {
+            if let Ok(priv_data) = serde_json::from_slice::<ValorantPrivatePresence>(&decoded_bytes)
+            {
+                if !priv_data.party_id.is_empty() {
+                    map.insert(entry.puuid, priv_data.party_id);
+                }
+            }
+        }
+    }
+    map
 }

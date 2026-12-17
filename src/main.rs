@@ -4,8 +4,10 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tracing_subscriber::EnvFilter;
 
+use valotrack_rs::config::AppConfig;
 use valotrack_rs::domain::models::TrackerState;
 use valotrack_rs::ui::app::{ValoTrackApp, WINDOW_TITLE};
+use valotrack_rs::ui::win32::primary_monitor_size;
 use valotrack_rs::worker::{run_tracker_worker, WorkerCommand};
 
 fn main() -> eframe::Result<()> {
@@ -16,13 +18,20 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
+    let config = AppConfig::load();
     let (state_tx, state_rx) = watch::channel(TrackerState::default());
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>(16);
+
+    let dash_w = 980.0;
+    let dash_h = 600.0;
+    let (screen_w, _) = primary_monitor_size();
+    let start_x = (screen_w - dash_w - 24.0).max(24.0);
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
-            .with_inner_size([920.0, 580.0])
+            .with_inner_size([dash_w, dash_h])
+            .with_position([start_x, 24.0])
             .with_transparent(true),
         ..Default::default()
     };
@@ -49,6 +58,7 @@ fn main() -> eframe::Result<()> {
                 cc.egui_ctx.clone(),
                 state_rx,
                 cmd_tx,
+                config,
             )))
         }),
     )

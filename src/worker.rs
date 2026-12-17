@@ -9,9 +9,10 @@ use crate::domain::models::{
     GamePhase, MatchSnapshot, PlayerRow, RankInfo, RecentStats, TeamSide, TrackerState,
 };
 use crate::domain::stats::{
-    compute_current_rank, compute_peak_rank, compute_recent_stats, format_player_name, sort_players,
+    assign_premades, compute_current_rank, compute_peak_rank, compute_recent_stats,
+    format_player_name, sort_players,
 };
-use crate::riot::auth::discover_and_authenticate;
+use crate::riot::auth::{discover_and_authenticate, fetch_local_party_map};
 use crate::riot::client::{RiotApiError, RiotClient};
 use crate::riot::types::MatchDetailsResponse;
 
@@ -428,6 +429,7 @@ async fn build_match_snapshot(
                 current_rank: profile.current_rank,
                 peak_rank: profile.peak_rank,
                 recent_stats: profile.recent_stats,
+                premade: None,
                 is_self,
             }
         }));
@@ -440,6 +442,12 @@ async fn build_match_snapshot(
         }
     }
 
+    let presence_parties = fetch_local_party_map().await;
+    let cached_matches: Vec<MatchDetailsResponse> = {
+        let guard = cache.lock().await;
+        guard.match_details.values().cloned().collect()
+    };
+    assign_premades(&mut players, &presence_parties, &cached_matches);
     sort_players(&mut players);
     let loaded_players = players.len();
 
